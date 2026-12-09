@@ -1,4 +1,3 @@
-cat << 'EOF' > /root/xray-tune.sh
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -10,7 +9,7 @@ fi
 
 TOTAL_MEM=$(free -m | awk '/^Mem:/{print $2}')
 echo "=================================================="
-echo "  Debian/Ubuntu Xray 网络内核与 zram 一键调优脚本"
+echo "  Debian/Ubuntu Xray & Nginx 内核与 zram 一键调优"
 echo "  当前检测到物理内存：约 ${TOTAL_MEM} MB"
 echo "=================================================="
 echo "请选择 VPS 内存档位："
@@ -95,7 +94,7 @@ else
 fi
 
 echo ""
-echo "[1/4] 正在写入 ${TIER} 档位 sysctl 网络内核参数..."
+echo "[1/5] 正在写入 ${TIER} 档位 sysctl 网络内核参数..."
 cat << SYSCTL_EOF > /etc/sysctl.d/99-xray-tuning.conf
 # ==============================================================================
 # Xray 流量转发与高并发网络内核优化 (${TIER} 内存档位)
@@ -151,7 +150,7 @@ SYSCTL_EOF
 
 sysctl --system >/dev/null
 
-echo "[2/4] 正在配置 systemd-journald 日志体积上限 (${JOURNAL_SYS})..."
+echo "[2/5] 正在配置 systemd-journald 日志体积上限 (${JOURNAL_SYS})..."
 mkdir -p /etc/systemd/journald.conf.d
 cat << JOURNAL_EOF > /etc/systemd/journald.conf.d/size.conf
 [Journal]
@@ -160,7 +159,7 @@ RuntimeMaxUse=${JOURNAL_RUN}
 JOURNAL_EOF
 systemctl restart systemd-journald
 
-echo "[3/4] 正在检测并放开 Xray / Nginx 文件句柄限制..."
+echo "[3/5] 正在放开 systemd 服务（Xray / Nginx）文件句柄上限..."
 RELOAD_SYSTEMD=0
 for SVC in xray nginx; do
     if systemctl list-unit-files | grep -q "^${SVC}.service"; then
@@ -170,18 +169,39 @@ for SVC in xray nginx; do
 LimitNOFILE=${FILE_MAX}
 LIMIT_EOF
         RELOAD_SYSTEMD=1
-        echo "  -> 已为 ${SVC}.service 配置 LimitNOFILE=${FILE_MAX}"
+        echo "  -> 已为 ${SVC}.service 写入 LimitNOFILE=${FILE_MAX}"
     fi
 done
 
 if [[ $RELOAD_SYSTEMD -eq 1 ]]; then
     systemctl daemon-reload
     systemctl is-active --quiet xray && systemctl restart xray && echo "  -> 已重启 xray 使句柄生效"
-    systemctl is-active --quiet nginx && systemctl reload nginx && echo "  -> 已重载 nginx 使句柄生效"
+fi
+
+echo "[4/5] 正在同步调整 Nginx worker_rlimit_nofile..."
+NGINX_CONF="/etc/nginx/nginx.conf"
+if command -v nginx >/dev/null 2>&1 && [[ -f "$NGINX_CONF" ]]; then
+    cp -a "$NGINX_CONF" "${NGINX_CONF}.bak.$(date +%Y%m%d%H%M%S)"
+    if grep -qE '^\s*worker_rlimit_nofile\s+' "$NGINX_CONF"; then
+        sed -i -E "s|^\s*worker_rlimit_nofile\s+[0-9]+;|worker_rlimit_nofile ${FILE_MAX};|" "$NGINX_CONF"
+    else
+        sed -i "1i worker_rlimit_nofile ${FILE_MAX};" "$NGINX_CONF"
+    fi
+
+    if nginx -t >/dev/null 2>&1; then
+        systemctl is-active --quiet nginx && systemctl reload nginx
+        echo "  -> Nginx 配置校验通过，已生效 worker_rlimit_nofile ${FILE_MAX};"
+    else
+        echo "  -> 警告：nginx -t 校验失败，正在自动还原备份配置..."
+        LATEST_BAK=$(ls -t "${NGINX_CONF}.bak."* | head -n 1)
+        mv -f "$LATEST_BAK" "$NGINX_CONF"
+    fi
+else
+    echo "  -> 未检测到 Nginx，跳过此步。"
 fi
 
 if [[ "$ENABLE_ZRAM" =~ ^[Yy]$ ]]; then
-    echo "[4/4] 正在安装并配置 zram (zstd / ${ZRAM_PERCENT}%)..."
+    echo "[5/5] 正在安装并配置 zram (zstd / ${ZRAM_PERCENT}%)..."
     if ! dpkg -s zram-tools >/dev/null 2>&1; then
         apt-get update -qq && apt-get install -y -qq zram-tools
     fi
@@ -193,7 +213,7 @@ ZRAM_EOF
     systemctl enable --now zramswap >/dev/null 2>&1
     systemctl restart zramswap
 else
-    echo "[4/4] 已跳过 zram 配置。"
+    echo "[5/5] 已跳过 zram 配置。"
 fi
 
 echo ""
@@ -202,11 +222,14 @@ echo "已应用档位  : ${TIER}"
 echo "拥塞与队列  : $(sysctl -n net.ipv4.tcp_congestion_control) / $(sysctl -n net.core.default_qdisc)"
 echo "TCP 读缓冲  : $(sysctl -n net.ipv4.tcp_rmem)"
 echo "Swap 倾向   : $(sysctl -n vm.swappiness)"
+if pgrep -x xray >/dev/null 2>&1; then
+    echo "Xray 句柄   : $(awk '/Max open files/{print $4}' /proc/$(pidof xray | awk '{print $1}')/limits)"
+fi
+if pgrep -f "nginx: worker" >/dev/null 2>&1; then
+    echo "Nginx 句柄  : $(awk '/Max open files/{print $4}' /proc/$(pgrep -f 'nginx: worker' | head -n 1)/limits)"
+fi
 if [[ "$ENABLE_ZRAM" =~ ^[Yy]$ ]]; then
     echo "zram 状态   :"
     zramctl
 fi
 echo "================================================================="
-EOF
-chmod +x /root/xray-tune.sh
-bash /root/xray-tune.sh

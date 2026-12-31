@@ -94,7 +94,7 @@ else
 fi
 
 echo ""
-echo "[1/4] 正在写入 ${TIER} 档位 sysctl 网络内核参数..."
+echo "[1/5] 正在写入 ${TIER} 档位 sysctl 网络内核参数..."
 cat << SYSCTL_EOF > /etc/sysctl.d/99-xray-tuning.conf
 # ==============================================================================
 # Xray 流量转发与高并发网络内核优化 (${TIER} 内存档位)
@@ -150,7 +150,7 @@ SYSCTL_EOF
 
 sysctl --system >/dev/null
 
-echo "[2/4] 正在配置 systemd-journald 日志体积上限 (${JOURNAL_SYS})..."
+echo "[2/5] 正在配置 systemd-journald 日志体积上限 (${JOURNAL_SYS})..."
 mkdir -p /etc/systemd/journald.conf.d
 cat << JOURNAL_EOF > /etc/systemd/journald.conf.d/size.conf
 [Journal]
@@ -159,7 +159,7 @@ RuntimeMaxUse=${JOURNAL_RUN}
 JOURNAL_EOF
 systemctl restart systemd-journald
 
-echo "[3/4] 正在放开 systemd 服务（Xray）文件句柄上限..."
+echo "[3/5] 正在放开 systemd 服务（Xray）文件句柄上限..."
 if systemctl list-unit-files | grep -q "^xray.service"; then
     mkdir -p "/etc/systemd/system/xray.service.d"
     cat << LIMIT_EOF > "/etc/systemd/system/xray.service.d/limits.conf"
@@ -174,7 +174,7 @@ else
 fi
 
 if [[ "$ENABLE_ZRAM" =~ ^[Yy]$ ]]; then
-    echo "[4/4] 正在安装并配置 zram (zstd / ${ZRAM_PERCENT}%)..."
+    echo "[4/5] 正在安装并配置 zram (zstd / ${ZRAM_PERCENT}%)..."
     if ! dpkg -s zram-tools >/dev/null 2>&1; then
         apt-get update -qq && apt-get install -y -qq zram-tools
     fi
@@ -186,8 +186,11 @@ ZRAM_EOF
     systemctl enable --now zramswap >/dev/null 2>&1
     systemctl restart zramswap
 else
-    echo "[4/4] 已跳过 zram 配置。"
+    echo "[4/5] 已跳过 zram 配置。"
 fi
+
+echo "[5/5] 正在清理不再需要的依赖包 (apt autoremove)..."
+apt-get autoremove -y
 
 echo ""
 echo "==================== 调优完成（无需重启 VPS）===================="

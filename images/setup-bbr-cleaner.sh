@@ -122,6 +122,10 @@ chmod +x /usr/local/bin/update-bbr
 ln -sf /usr/local/bin/update-bbr /usr/local/bin/s
 ln -sf /usr/local/bin/clean-bbr-kernels.sh /usr/local/bin/s.sh
 
+# 5. 清理不再需要的依赖包
+echo "正在清理不再需要的依赖包 (apt autoremove)..."
+apt-get autoremove -y
+
 echo "========================================"
 echo "安装完成！日常快捷命令："
 echo "1. 升级 BBRv3（重启后自动清理旧内核）：sudo s"

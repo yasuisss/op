@@ -198,6 +198,56 @@ if [ -f package/kernel/mt76/Makefile ]; then
   sed -i 's/NOSTDINC_FLAGS="/NOSTDINC_FLAGS="-Wno-error=implicit-function-declaration /g' package/kernel/mt76/Makefile
 fi
 
+# 修复 firewall4 开启 fullcone6='2' 时 fw4.uc 中 defs 为空导致 Reference error 崩溃的 Bug
+FW4_MK="package/network/config/firewall4/Makefile"
+if [ -f "$FW4_MK" ]; then
+  python3 - << 'PYEOF'
+import re
+
+path = "package/network/config/firewall4/Makefile"
+patch_cmd = "\tfind $(PKG_BUILD_DIR) -name fw4.uc -exec sed -i 's/if (defs\\.synflood_protect === null)/if (defs \\&\\& defs.synflood_protect === null)/g' {} +\n"
+
+with open(path, "r") as f:
+    content = f.read()
+
+if "defs.synflood_protect" in content:
+    print("firewall4 Makefile already patched.")
+elif "Build/Prepare/Default" in content:
+    # 若已有 Build/Prepare，直接追加在非注释的 Build/Prepare/Default 行之后
+    new_content, n = re.subn(
+        r"(^(?!\s*#).*Build/Prepare/Default.*\n)",
+        lambda m: m.group(1) + patch_cmd,
+        content,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n > 0:
+        with open(path, "w") as f:
+            f.write(new_content)
+        print("Inserted fw4.uc fix after Build/Prepare/Default.")
+    else:
+        print("WARNING: Build/Prepare/Default not matched as expected, please check manually.")
+elif "define Build/Prepare" not in content and "$(eval $(call BuildPackage,firewall4))" in content:
+    # 若未定义 Build/Prepare，则在 BuildPackage 前补充定义
+    block = (
+        "define Build/Prepare\n"
+        "\t$(call Build/Prepare/Default)\n"
+        + patch_cmd +
+        "endef\n\n"
+    )
+    content = content.replace(
+        "$(eval $(call BuildPackage,firewall4))",
+        block + "$(eval $(call BuildPackage,firewall4))",
+        1,
+    )
+    with open(path, "w") as f:
+        f.write(content)
+    print("Added Build/Prepare with fw4.uc fix to firewall4 Makefile.")
+else:
+    print("WARNING: Could not auto-patch firewall4 Makefile, check Build/Prepare manually.")
+PYEOF
+fi
+
 # 兜底确保内核配置中不开启 MLX5_INFINIBAND，防止与 CX4421A 网卡驱动冲突
 for config_file in target/linux/x86/config-*; do
   if [ -f "$config_file" ]; then
